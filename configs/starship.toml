@@ -1,0 +1,18 @@
+# PLACEHOLDER starship.toml - replace with your own config.
+# Docs: https://starship.rs/config/
+add_newline = true
+command_timeout = 800
+
+[character]
+success_symbol = "[❯](bold green)"
+error_symbol = "[❯](bold red)"
+
+[directory]
+truncation_length = 3
+truncate_to_repo = true
+
+[git_branch]
+symbol = " "
+
+[cmd_duration]
+min_time = 2000

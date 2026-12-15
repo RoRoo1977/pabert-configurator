@@ -1,0 +1,71 @@
+# Pabert configurator
+
+Menu driven setup of sane defaults on a new macOS or Linux machine. Every step
+checks first whether it is already done, so it is safe to run again.
+
+## One command
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/RoRoo1977/pabert-configurator/main/pabert-configurator.sh)"
+```
+
+Run it as your normal user. It asks for your password (sudo) when needed.
+Do not run it as root on macOS (Homebrew refuses root).
+
+Without arguments you get the menu. With arguments it runs one action directly:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/RoRoo1977/pabert-configurator/main/pabert-configurator.sh)" pabert --dry-run defaults
+```
+
+| Option | Meaning |
+|---|---|
+| `defaults` / `docker` / `nightly` | run that action without the menu |
+| `--dry-run` | show what would be done, change nothing |
+| `--yes`, `-y` | do not ask for confirmation |
+| `--no-color` | plain output (also honours `NO_COLOR`) |
+
+## Menu
+
+1. **Default customizations**
+   - **Starship** prompt with `configs/starship.toml` -> `~/.config/starship.toml`
+   - **fastfetch** shown at logon for every user, same output for everybody.
+     The config lives outside any home directory: `/etc/pabert/fastfetch.jsonc`.
+     Linux: hook in `/etc/profile.d/pabert-fastfetch.sh`. macOS: block in `/etc/zprofile`.
+   - **Autosuggestions from history**: `zsh-autosuggestions` on macOS, [ble.sh](https://github.com/akinomyoga/ble.sh) on Linux (bash)
+   - **Shell config**: a managed block in `~/.zshrc` (macOS) or `~/.bashrc` (Linux) with history settings, autosuggestions and the Starship init
+   - **Arimo Nerd Font**: installed, and selected in Terminal.app / GNOME Terminal when possible.
+     Skipped on headless Linux servers (the font is drawn by the terminal on *your* computer).
+2. **Install Docker**: Docker Desktop via Homebrew on macOS; on Linux the official repository (through get.docker.com, or pacman), service enabled, your user added to the `docker` group.
+3. **Install nightly update script and schedule** (Linux, apt + systemd): dockcheck container updates, `apt dist-upgrade`, silent Pushover message, reboot only if needed, every night at 04:00. Asks for the Pushover keys and stores them in `/etc/nightly-update.env` (chmod 600, never in git).
+
+## How changes are made
+
+- Homebrew is used on macOS (installed first when missing). apt, dnf or pacman on Linux.
+- Files outside the managed markers are never touched. The script owns only the block between
+  `# >>> pabert-configurator >>>` and `# <<< pabert-configurator <<<`.
+- Before an existing file is changed a backup `<file>.pabert-bak-<timestamp>` is made.
+- Output goes to the screen and to `pabert-configurator.log` (next to the script, or in
+  `$HOME` when started through the one-liner).
+
+## Repository layout
+
+```
+pabert-configurator.sh      the script
+configs/starship.toml       pulled to ~/.config/starship.toml
+configs/fastfetch.jsonc     pulled to /etc/pabert/fastfetch.jsonc
+nightly-update/             script, service and timer for menu option 3
+```
+
+Change a config: edit the file in `configs/`, commit, push, run the script again.
+It notices the difference and updates the installed copy (with a backup).
+
+## Testing
+
+`--dry-run` shows every step without changing anything. For development,
+`PABERT_LOCAL_DIR=/path/to/checkout` takes the configs from a local copy instead of GitHub,
+and `PABERT_BRANCH=<branch>` pulls from another branch.
+
+## Version history
+
+- v20261215.1 - Initial version: menu, default customizations, Docker, nightly update.
