@@ -30,7 +30,7 @@
     "type": "command",
     "key": "│ ├",
     "keyColor": "yellow",
-    "text": "birth_install=$(stat -c %W /); current=$(date +%s); time_progression=$((current - birth_install)); days_difference=$((time_progression / 86400)); echo $days_difference days"
+    "text": "if [ \"$(uname)\" = Darwin ]; then b=$(stat -f %B /); else b=$(stat -c %W /); fi; if [ \"${b:-0}\" -gt 0 ]; then echo $(( ($(date +%s) - b) / 86400 )) days; else echo n/a; fi"
     },
     {
     "type": "shell",
