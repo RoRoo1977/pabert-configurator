@@ -1,18 +1,38 @@
-# PLACEHOLDER starship.toml - replace with your own config.
-# Docs: https://starship.rs/config/
-add_newline = true
-command_timeout = 800
+# --- TWO-LINE PROMPT WITH LINEWORK ---
+format = """
+┌─ $username$hostname$directory
+└─ $character"""
+
+# --- USERNAME ---
+[username]
+style_user = "bold"
+style_root = "bold red"
+format = "[$user]($style)"
+show_always = true
+
+# --- HOSTNAME (SSH only) ---
+[hostname]
+ssh_only = true
+format = "@[$hostname](bold yellow)"
+
+# --- DIRECTORY ---
+[directory]
+format = " in [$path](green)"
+truncation_length = 3
+truncate_to_repo = false
+
 
 [character]
-success_symbol = "[❯](bold green)"
-error_symbol = "[❯](bold red)"
+success_symbol = ">"
+error_symbol = ">"
+format = "$symbol "
 
-[directory]
-truncation_length = 3
-truncate_to_repo = true
+# --- MINIMAL OTHER MODULES ---
+[cmd_duration]
+disabled = true
 
 [git_branch]
-symbol = " "
+disabled = true
 
-[cmd_duration]
-min_time = 2000
+[git_status]
+disabled = true
