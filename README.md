@@ -32,12 +32,18 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/RoRoo1977/pabert-configu
    - **fastfetch** shown at logon for every user, same output for everybody.
      The config lives outside any home directory: `/etc/pabert/fastfetch.jsonc`.
      Linux: hook in `/etc/profile.d/pabert-fastfetch.sh`. macOS: block in `/etc/zprofile`.
+   - **btop** and **fzf** (fuzzy Ctrl-R history search, Ctrl-T files, Alt-C directories; wired into the shell block)
    - **Autosuggestions from history**: `zsh-autosuggestions` on macOS, [ble.sh](https://github.com/akinomyoga/ble.sh) on Linux (bash)
    - **Shell config**: a managed block in `~/.zshrc` (macOS) or `~/.bashrc` (Linux) with history settings, autosuggestions and the Starship init
-   - **Arimo Nerd Font**: installed, and selected in Terminal.app / GNOME Terminal when possible.
+   - **System settings**: empty `/etc/motd`, timezone `Europe/Amsterdam`, NTP via `nl.pool.ntp.org`
+     (systemd-timesyncd, or chrony when that is what the machine runs; `systemsetup` on macOS)
+   - **FiraCode Nerd Font**: installed, and selected in Terminal.app / GNOME Terminal when possible.
      Skipped on headless Linux servers (the font is drawn by the terminal on *your* computer).
 2. **Install Docker**: Docker Desktop via Homebrew on macOS; on Linux the official repository (through get.docker.com, or pacman), service enabled, your user added to the `docker` group.
 3. **Install nightly update script and schedule** (Linux, apt + systemd): dockcheck container updates, `apt dist-upgrade`, silent Pushover message, reboot only if needed, every night at 04:00. Asks for the Pushover keys and stores them in `/etc/nightly-update.env` (chmod 600, never in git).
+   The job lives in a **private** repository, so this option needs a GitHub token with read access to it:
+   `PABERT_GITHUB_TOKEN` or `GITHUB_TOKEN` in the environment, else the GitHub CLI login (`gh auth login`), else the script asks for one (input hidden).
+   The token is kept in memory only: not logged, not written to disk.
 
 ## How changes are made
 
@@ -54,7 +60,6 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/RoRoo1977/pabert-configu
 pabert-configurator.sh      the script
 configs/starship.toml       pulled to ~/.config/starship.toml
 configs/fastfetch.jsonc     pulled to /etc/pabert/fastfetch.jsonc
-nightly-update/             script, service and timer for menu option 3
 ```
 
 Change a config: edit the file in `configs/`, commit, push, run the script again.
@@ -69,3 +74,4 @@ and `PABERT_BRANCH=<branch>` pulls from another branch.
 ## Version history
 
 - v20261215.1 - Initial version: menu, default customizations, Docker, nightly update.
+- v20261215.2 - FiraCode instead of Arimo; btop, fzf, empty motd, timezone and NTP; nightly-update now comes from the private repo.

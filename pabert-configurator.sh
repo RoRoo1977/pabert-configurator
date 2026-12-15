@@ -5,8 +5,9 @@
 # Date        : 2026-12-15
 # Description : Menu driven setup of sane defaults on new macOS / Linux machines.
 #                 1. Default customizations: Starship prompt, fastfetch at logon
-#                    (system wide, same for every user), autosuggestions from
-#                    history, Arimo Nerd Font.
+#                    (system wide, same for every user), btop, fzf, autosuggestions
+#                    from history, FiraCode Nerd Font, empty /etc/motd, timezone
+#                    Europe/Amsterdam and NTP via nl.pool.ntp.org.
 #                 2. Install Docker.
 #                 3. Install the nightly update script and its schedule (Linux).
 #               Every step checks first whether it is already done, so the
@@ -20,6 +21,9 @@
 #
 # Version history
 # v20261215.1 - Initial version: menu, default customizations, Docker, nightly update.
+# v20261215.2 - FiraCode instead of Arimo; added btop, fzf, empty /etc/motd, timezone and NTP;
+#               nightly-update is now fetched from the private repo (needs a GitHub token)
+#               instead of a public copy.
 #==============================================================================
 
 # Compatible with bash 3.2 (the bash that ships with macOS): no associative
@@ -33,7 +37,7 @@ set -o pipefail
 #------------------------------------------------------------------------------
 SCRIPT_NAME="pabert-configurator"
 DISPLAY_NAME="Pabert configurator"
-VERSION="v20261215.1"
+VERSION="v20261215.2"
 
 # Where the configs and the nightly-update files are pulled from.
 # PABERT_BRANCH / PABERT_RAW_BASE can be set to test a branch or a fork.
@@ -54,15 +58,24 @@ FETCH_HOOK_MAC="/etc/zprofile"
 MARK_BEGIN="# >>> pabert-configurator >>>"
 MARK_END="# <<< pabert-configurator <<<"
 
-# Font
-FONT_CASK="font-arimo-nerd-font"                                   # Homebrew cask
-FONT_ZIP_URL="https://github.com/ryanoasis/nerd-fonts/releases/latest/download/Arimo.zip"
-FONT_DIR_LINUX="/usr/local/share/fonts/NerdFonts/Arimo"
-FONT_FAMILY="Arimo Nerd Font"          # family name as fontconfig / terminals see it
-FONT_PS_NAME="ArimoNF-Regular"         # PostScript name (used for Terminal.app)
-FONT_SIZE=13
+# Font (FiraCode Nerd Font; names verified against the font files)
+FONT_CASK="font-fira-code-nerd-font"                               # Homebrew cask
+FONT_ZIP_URL="https://github.com/ryanoasis/nerd-fonts/releases/latest/download/FiraCode.zip"
+FONT_DIR_LINUX="/usr/local/share/fonts/NerdFonts/FiraCode"
+FONT_FAMILY="FiraCode Nerd Font Mono"   # family name as fontconfig / terminals see it
+FONT_PS_NAME="FiraCodeNFM-Reg"          # PostScript name (used for Terminal.app)
+FONT_SIZE=12
 
-# Nightly update
+# System settings
+TIMEZONE="Europe/Amsterdam"
+NTP_SERVER="nl.pool.ntp.org"
+MOTD_FILE="/etc/motd"
+NTP_MARKER="${SYS_DIR}/ntp-server"      # macOS only: remembers what we set (systemsetup needs root to read it)
+
+# Nightly update. The job lives in a PRIVATE repo, so it is fetched through the
+# GitHub API with a token (see get_github_token).
+NIGHTLY_REPO="RoRoo1977/nightly-update"
+NIGHTLY_REF="${PABERT_NIGHTLY_REF:-main}"
 NIGHTLY_SCRIPT_DST="/usr/local/bin/nightly-update.sh"
 NIGHTLY_ENV="/etc/nightly-update.env"
 NIGHTLY_UNIT_DIR="/etc/systemd/system"
@@ -82,6 +95,7 @@ BREW="" BREW_PREFIX=""
 TMP_DIR=""
 LOG_FILE=""
 APT_UPDATED=0
+GH_TOKEN_CACHE=""       # GitHub token, kept in memory only, never logged
 
 # Counters used for the summary after each menu action
 N_OK=0 N_SKIP=0 N_WARN=0 N_ERR=0
@@ -483,12 +497,62 @@ wants_font() {
   [ "${PABERT_FORCE_FONTS:-0}" = "1" ] && return 0
   has_gui_linux
 }
-chk_starship()      { have starship; }
+# have_tool NAME -> on PATH, or in the Homebrew bin dir (which is not on PATH yet
+# right after Homebrew was installed during this run).
+have_tool() { have "$1" || { [ -n "$BREW_PREFIX" ] && [ -x "$BREW_PREFIX/bin/$1" ]; }; }
+
+chk_starship()      { have_tool starship; }
 chk_starship_conf() { [ -s "$TARGET_HOME/.config/starship.toml" ]; }
-chk_fastfetch()     { have fastfetch || { [ -n "$BREW_PREFIX" ] && [ -x "$BREW_PREFIX/bin/fastfetch" ]; }; }
+chk_fastfetch()     { have_tool fastfetch; }
+chk_btop()          { have_tool btop; }
+chk_fzf()           { have_tool fzf; }
 chk_fetch_conf()    { [ -s "$FETCH_CONF_SYS" ]; }
 chk_fetch_hook() {
   if [ "$OS" = "macos" ]; then grep -qF "$MARK_BEGIN" "$FETCH_HOOK_MAC" 2>/dev/null; else [ -s "$FETCH_HOOK_LINUX" ]; fi
+}
+
+# --- system settings checks ---
+# Current timezone name, from the /etc/localtime symlink (or /etc/timezone).
+current_tz() {
+  local t
+  t=$(readlink /etc/localtime 2>/dev/null | sed -E 's|.*/zoneinfo/||')
+  [ -n "$t" ] || t=$(cat /etc/timezone 2>/dev/null)
+  printf '%s' "$t"
+}
+chk_motd()     { [ ! -s "$MOTD_FILE" ]; }          # empty or absent
+chk_timezone() { [ "$(current_tz)" = "$TIMEZONE" ]; }
+
+# Which NTP client is running? (prints the unit name; non-zero when none)
+ntp_active_unit() {
+  local u
+  have systemctl || return 1
+  for u in chrony chronyd systemd-timesyncd ntp ntpd ntpsec; do
+    if systemctl is-active --quiet "$u" 2>/dev/null; then echo "$u"; return 0; fi
+  done
+  return 1
+}
+TIMESYNCD_DROPIN="/etc/systemd/timesyncd.conf.d/pabert.conf"
+# Where a chrony drop-in has to go, derived from the main chrony.conf of the
+# distro (Debian/Ubuntu: confdir, Fedora/RHEL: include/sourcedir). Non-zero when
+# chrony is not installed or has no drop-in directory.
+chrony_dropin_path() {
+  local main="" f d
+  for f in /etc/chrony/chrony.conf /etc/chrony.conf; do [ -f "$f" ] && { main="$f"; break; }; done
+  [ -n "$main" ] || return 1
+  d=$(awk '$1=="confdir"{print $2; exit}' "$main")
+  [ -n "$d" ] && { echo "$d/pabert.conf"; return 0; }
+  d=$(awk '$1=="include" && $2 ~ /\*\.conf$/ {sub(/\/[^\/]*$/, "", $2); print $2; exit}' "$main")
+  [ -n "$d" ] && { echo "$d/pabert.conf"; return 0; }
+  d=$(awk '$1=="sourcedir" && $2 !~ /^\/run/ {print $2; exit}' "$main")
+  [ -n "$d" ] && { echo "$d/pabert.sources"; return 0; }
+  return 1
+}
+chk_ntp() {
+  local p
+  if [ "$OS" = "macos" ]; then grep -qx "$NTP_SERVER" "$NTP_MARKER" 2>/dev/null; return; fi
+  [ -f "$TIMESYNCD_DROPIN" ] && return 0
+  p=$(chrony_dropin_path) && [ -f "$p" ] && return 0
+  return 1
 }
 chk_autosuggest() {
   if [ "$OS" = "macos" ]; then [ -n "$BREW_PREFIX" ] && [ -r "$BREW_PREFIX/share/zsh-autosuggestions/zsh-autosuggestions.zsh" ]
@@ -496,7 +560,7 @@ chk_autosuggest() {
 }
 chk_rc_block()      { grep -qF "$MARK_BEGIN" "$(shell_rc_file)" 2>/dev/null; }
 chk_font() {
-  if [ "$OS" = "macos" ]; then ls "$TARGET_HOME/Library/Fonts" /Library/Fonts 2>/dev/null | grep -qi 'arimo.*nerd'
+  if [ "$OS" = "macos" ]; then ls "$TARGET_HOME/Library/Fonts" /Library/Fonts 2>/dev/null | grep -qi 'fira.*code.*nerd'
   else [ -d "$FONT_DIR_LINUX" ] && ls "$FONT_DIR_LINUX" 2>/dev/null | grep -qi '\.ttf'; fi
 }
 chk_docker() {
@@ -515,11 +579,13 @@ status_badge() {
 }
 
 status_defaults() {
-  local n_done=0 total=5
+  local n_done=0 total=7
   chk_starship && chk_starship_conf && n_done=$((n_done + 1))
   chk_fastfetch && chk_fetch_conf && chk_fetch_hook && n_done=$((n_done + 1))
+  chk_btop && chk_fzf && n_done=$((n_done + 1))
   chk_autosuggest && n_done=$((n_done + 1))
   chk_rc_block && n_done=$((n_done + 1))
+  chk_motd && chk_timezone && chk_ntp && n_done=$((n_done + 1))
   # The font only counts where it applies (not on a headless server)
   if wants_font; then chk_font && n_done=$((n_done + 1)); else n_done=$((n_done + 1)); fi
   status_badge "$n_done" "$total"
@@ -643,6 +709,133 @@ setup_fastfetch() {
   esac
 }
 
+# --- 8.2b btop and fzf -----------------------------------------------------------
+setup_tools() {
+  step "Tools: btop and fzf"
+  local t
+  for t in btop fzf; do
+    if have_tool "$t"; then skip "$t installed"; continue; fi
+    if [ "$OS" = "macos" ]; then
+      run "brew install $t" "$BREW" install "$t" && ok "$t installed" || err "$t installation failed."
+    elif pkg_available "$t"; then
+      pkg_install "$t" && ok "$t installed" || err "$t installation failed."
+    else
+      # Older distro releases do not ship every tool; that is not fatal.
+      warn "$t is not available in the $PKG repositories of this system, install it manually."
+    fi
+  done
+}
+
+# --- 8.2c System settings: empty motd, timezone, NTP ---------------------------
+setup_motd() {
+  if [ -L "$MOTD_FILE" ]; then
+    warn "$MOTD_FILE is a symlink (dynamic motd), leaving it alone."
+  elif chk_motd; then
+    skip "$MOTD_FILE is empty or absent"
+  else
+    backup_file "$MOTD_FILE" 1
+    sudo_run "Empty $MOTD_FILE" sh -c ": > '$MOTD_FILE'" && ok "$MOTD_FILE emptied (backup kept)" || err "Could not empty $MOTD_FILE."
+  fi
+  # Ubuntu prints extra, dynamic messages from this directory; not touched here.
+  if [ "$OS" = "linux" ] && [ -d /etc/update-motd.d ] && find /etc/update-motd.d -type f -perm -u+x 2>/dev/null | grep -q .; then
+    info "Note: /etc/update-motd.d still prints dynamic login messages (Ubuntu/Debian). Say so if those should go too."
+  fi
+}
+
+setup_timezone() {
+  if chk_timezone; then skip "Timezone is $TIMEZONE"; return 0; fi
+  info "Timezone is '$(current_tz)', setting $TIMEZONE"
+  if [ "$OS" = "macos" ]; then
+    if ! sudo_run "Set timezone" systemsetup -settimezone "$TIMEZONE"; then
+      warn "systemsetup failed, linking /etc/localtime instead."
+      sudo_run "Link /etc/localtime" ln -sf "/var/db/timezone/zoneinfo/$TIMEZONE" /etc/localtime || { err "Could not set the timezone."; return 1; }
+    fi
+    ok "Timezone set to $TIMEZONE"
+    return 0
+  fi
+  # Linux: the zone files come from the tzdata package (missing on minimal installs)
+  if [ ! -e "/usr/share/zoneinfo/$TIMEZONE" ]; then
+    pkg_install tzdata || { err "tzdata is missing and could not be installed."; return 1; }
+  fi
+  if have timedatectl && [ -d "$SYSTEMD_RUNTIME" ]; then
+    sudo_run "timedatectl set-timezone" timedatectl set-timezone "$TIMEZONE" && ok "Timezone set to $TIMEZONE" || err "Could not set the timezone."
+  else
+    sudo_run "Link /etc/localtime" ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime || { err "Could not set the timezone."; return 1; }
+    if [ "$DRY_RUN" -eq 0 ]; then printf '%s\n' "$TIMEZONE" >"$TMP_DIR/timezone"; fi
+    sudo_run "Write /etc/timezone" install -m 644 "$TMP_DIR/timezone" /etc/timezone && ok "Timezone set to $TIMEZONE" || err "Could not write /etc/timezone."
+  fi
+}
+
+# Write a one-line NTP drop-in and restart the client when it changed.
+# write_ntp_dropin PATH CONTENT-FILE SERVICE
+write_ntp_dropin() {
+  local path="$1" content="$2" service="$3" rc
+  sudo_run "Create $(dirname "$path")" install -d -m 755 "$(dirname "$path")" || return 1
+  install_if_changed "$content" "$path" 644 1 nobackup; rc=$?
+  case "$rc" in
+    0) ok "NTP drop-in written: $path"
+       sudo_run "Restart $service" systemctl restart "$service" || { err "Could not restart $service."; return 1; } ;;
+    2) skip "NTP drop-in up to date: $path" ;;
+    *) err "Could not write $path"; return 1 ;;
+  esac
+}
+
+setup_ntp() {
+  local cf="$TMP_DIR/ntp-dropin" client path
+  if [ "$OS" = "macos" ]; then
+    if chk_ntp && priv systemsetup -getnetworktimeserver 2>/dev/null | grep -qi "$NTP_SERVER"; then skip "NTP server is $NTP_SERVER"; return 0; fi
+    sudo_run "Set NTP server" systemsetup -setnetworktimeserver "$NTP_SERVER" || { warn "systemsetup failed (macOS may require Full Disk Access for the terminal). Set it under System Settings > General > Date & Time."; return 1; }
+    sudo_run "Enable network time" systemsetup -setusingnetworktime on || warn "Could not enable network time."
+    [ "$DRY_RUN" -eq 0 ] && printf '%s\n' "$NTP_SERVER" >"$TMP_DIR/ntp-marker"
+    sudo_run "Create $SYS_DIR" install -d -m 755 "$SYS_DIR" && sudo_run "Remember NTP setting" install -m 644 "$TMP_DIR/ntp-marker" "$NTP_MARKER"
+    ok "NTP server set to $NTP_SERVER"
+    return 0
+  fi
+
+  if [ ! -d "$SYSTEMD_RUNTIME" ]; then info "No systemd detected, not configuring NTP."; return 0; fi
+  client=$(ntp_active_unit)
+  case "$client" in
+    ntp|ntpd|ntpsec)
+      warn "NTP client '$client' is running; not replacing it. Point it to $NTP_SERVER manually."
+      return 0 ;;
+    chrony|chronyd)
+      if ! path=$(chrony_dropin_path); then warn "chrony has no drop-in directory in its config; set 'pool $NTP_SERVER iburst' manually."; return 0; fi
+      printf '# Managed by %s\npool %s iburst\n' "$DISPLAY_NAME" "$NTP_SERVER" >"$cf"
+      write_ntp_dropin "$path" "$cf" "$client" || return 1
+      warn "chrony: the distro's default pool/servers stay active next to $NTP_SERVER."
+      return 0 ;;
+  esac
+
+  # No client running (or systemd-timesyncd): use systemd-timesyncd, except on
+  # dnf systems where chrony is the standard.
+  if [ -z "$client" ] && [ "$PKG" = "dnf" ]; then
+    pkg_install chrony || { err "Could not install chrony."; return 1; }
+    sudo_run "Enable chrony" systemctl enable --now chronyd || { err "Could not start chronyd."; return 1; }
+    [ "$DRY_RUN" -eq 1 ] && return 0
+    path=$(chrony_dropin_path) || { warn "chrony has no drop-in directory; set 'pool $NTP_SERVER iburst' manually."; return 0; }
+    printf '# Managed by %s\npool %s iburst\n' "$DISPLAY_NAME" "$NTP_SERVER" >"$cf"
+    write_ntp_dropin "$path" "$cf" chronyd
+    return
+  fi
+  if ! systemctl list-unit-files systemd-timesyncd.service 2>/dev/null | grep -q timesyncd; then
+    pkg_install systemd-timesyncd || { err "Could not install systemd-timesyncd."; return 1; }
+  fi
+  printf '# Managed by %s\n[Time]\nNTP=%s\n' "$DISPLAY_NAME" "$NTP_SERVER" >"$cf"
+  write_ntp_dropin "$TIMESYNCD_DROPIN" "$cf" systemd-timesyncd || return 1
+  if [ "$(timedatectl show -p NTP --value 2>/dev/null)" = "yes" ]; then
+    skip "Network time (NTP) is enabled"
+  else
+    sudo_run "Enable network time" timedatectl set-ntp true && ok "Network time enabled" || err "Could not enable network time."
+  fi
+}
+
+setup_system_settings() {
+  step "System settings: motd, timezone, NTP"
+  setup_motd
+  setup_timezone
+  setup_ntp
+}
+
 # --- 8.3 Autosuggestions from history --------------------------------------------
 setup_autosuggest() {
   step "Autosuggestions from history"
@@ -691,6 +884,8 @@ setup_shell_rc() {
       echo "# History: big, shared between tabs, no duplicates"
       echo "HISTSIZE=50000; SAVEHIST=50000"
       echo "setopt HIST_IGNORE_ALL_DUPS HIST_REDUCE_BLANKS SHARE_HISTORY INC_APPEND_HISTORY"
+      echo "# fzf: Ctrl-R fuzzy history search, Ctrl-T files, Alt-C directories"
+      echo "if command -v fzf >/dev/null 2>&1 && fzf --zsh >/dev/null 2>&1; then source <(fzf --zsh); fi"
       echo "# Inline suggestions from history (accept with the right arrow)"
       echo "ZSH_AUTOSUGGEST_STRATEGY=(history)"
       echo "[ -r \"${BREW_PREFIX:-/opt/homebrew}/share/zsh-autosuggestions/zsh-autosuggestions.zsh\" ] && source \"${BREW_PREFIX:-/opt/homebrew}/share/zsh-autosuggestions/zsh-autosuggestions.zsh\""
@@ -709,6 +904,19 @@ setup_shell_rc() {
       echo "  # ble.sh: inline suggestions from history (accept with the right arrow)."
       echo "  # --noattach here, 'ble-attach' at the end of this block (required order)."
       echo "  [ -r \"\$HOME/.local/share/blesh/ble.sh\" ] && source \"\$HOME/.local/share/blesh/ble.sh\" --noattach"
+      echo "  # fzf: Ctrl-R fuzzy history search, Ctrl-T files, Alt-C directories."
+      echo "  # With ble.sh its own fzf integration must be used (fzf's plain bindings clash with ble.sh)."
+      echo "  if command -v fzf >/dev/null 2>&1; then"
+      echo "    if [[ \${BLE_VERSION-} ]]; then"
+      echo "      ble-import -d integration/fzf-key-bindings"
+      echo "    elif fzf --bash >/dev/null 2>&1; then"
+      echo "      eval \"\$(fzf --bash)\""
+      echo "    else"
+      echo "      for _f in /usr/share/doc/fzf/examples/key-bindings.bash /usr/share/fzf/key-bindings.bash /usr/share/fzf/shell/key-bindings.bash; do"
+      echo "        [ -r \"\$_f\" ] && { source \"\$_f\"; break; }"
+      echo "      done; unset _f"
+      echo "    fi"
+      echo "  fi"
       echo "  # Starship prompt"
       echo "  command -v starship >/dev/null 2>&1 && eval \"\$(starship init bash)\""
       echo "  [[ \${BLE_VERSION-} ]] && ble-attach"
@@ -728,9 +936,9 @@ setup_shell_rc() {
   esac
 }
 
-# --- 8.5 Nerd Font (Arimo) -----------------------------------------------------
+# --- 8.5 Nerd Font (FiraCode) -----------------------------------------------------
 setup_font() {
-  step "Nerd Font: Arimo"
+  step "Nerd Font: FiraCode"
   if ! wants_font; then
     info "Headless Linux server: fonts are drawn by the terminal on your own computer, so nothing is installed here."
     info "Run this script on your workstation (or set PABERT_FORCE_FONTS=1 to install anyway)."
@@ -739,24 +947,24 @@ setup_font() {
 
   # --- install ---
   if chk_font; then
-    skip "Arimo Nerd Font installed"
+    skip "FiraCode Nerd Font installed"
   elif [ "$OS" = "macos" ]; then
-    run "brew install --cask $FONT_CASK" "$BREW" install --cask "$FONT_CASK" && ok "Arimo Nerd Font installed" || { err "Font installation failed."; return 1; }
+    run "brew install --cask $FONT_CASK" "$BREW" install --cask "$FONT_CASK" && ok "FiraCode Nerd Font installed" || { err "Font installation failed."; return 1; }
   else
     ensure_cmd unzip unzip unzip || return 1
     ensure_cmd fc-cache fontconfig fontconfig || return 1
-    download "$FONT_ZIP_URL" "$TMP_DIR/Arimo.zip" || { err "Could not download Arimo.zip."; return 1; }
-    run "Unpack font" unzip -oq "$TMP_DIR/Arimo.zip" -d "$TMP_DIR/arimo" || { err "Could not unpack Arimo.zip."; return 1; }
+    download "$FONT_ZIP_URL" "$TMP_DIR/FiraCode.zip" || { err "Could not download FiraCode.zip."; return 1; }
+    run "Unpack font" unzip -oq "$TMP_DIR/FiraCode.zip" -d "$TMP_DIR/font" || { err "Could not unpack FiraCode.zip."; return 1; }
     sudo_run "Create $FONT_DIR_LINUX" install -d -m 755 "$FONT_DIR_LINUX" || return 1
     if [ "$DRY_RUN" -eq 1 ]; then
       dry "Copy *.ttf to $FONT_DIR_LINUX"
     else
       local f
-      for f in "$TMP_DIR"/arimo/*.ttf; do
+      for f in "$TMP_DIR"/font/*.ttf; do
         sudo_run "Install $(basename "$f")" install -m 644 "$f" "$FONT_DIR_LINUX/" || { err "Could not copy $f"; return 1; }
       done
     fi
-    sudo_run "Refresh font cache" fc-cache -f && ok "Arimo Nerd Font installed in $FONT_DIR_LINUX" || err "fc-cache failed."
+    sudo_run "Refresh font cache" fc-cache -f && ok "FiraCode Nerd Font installed in $FONT_DIR_LINUX" || err "fc-cache failed."
   fi
 
   # --- select as terminal font (best effort, depends on the terminal) ---
@@ -804,7 +1012,7 @@ select_font_gnome() {
 action_defaults() {
   N_OK=0 N_SKIP=0 N_WARN=0 N_ERR=0
   step "Default customizations on $OS_PRETTY for user $TARGET_USER"
-  info "Installs/configures: Starship, fastfetch (system wide), history autosuggestions, shell config, Arimo Nerd Font."
+  info "Installs/configures: Starship, fastfetch (system wide), btop, fzf, history autosuggestions, shell config, empty motd, timezone and NTP, FiraCode Nerd Font."
   info "Existing files are backed up (*.pabert-bak-<timestamp>) before they are changed."
   confirm "Continue?" || { info "Cancelled."; return 0; }
   ensure_sudo
@@ -819,8 +1027,10 @@ action_defaults() {
 
   setup_starship
   setup_fastfetch
+  setup_tools
   setup_autosuggest
   setup_shell_rc
+  setup_system_settings
   setup_font
   summary
   info "Open a new terminal (or log out and in) to see the result."
@@ -888,6 +1098,55 @@ action_docker() {
 #------------------------------------------------------------------------------
 # 10. Action 3 - Nightly update script and schedule (Linux, apt + systemd)
 #------------------------------------------------------------------------------
+# --- Private repo access ---------------------------------------------------------
+# The nightly-update job lives in a private repository, so it is fetched through
+# the GitHub API with a token. The token is looked up in this order:
+#   1. PABERT_GITHUB_TOKEN or GITHUB_TOKEN in the environment
+#   2. the GitHub CLI, when installed and logged in (gh auth token)
+#   3. asked for interactively (input is hidden)
+# It lives only in memory (GH_TOKEN_CACHE): never written to the log or to disk,
+# and handed to curl through stdin so it does not show up in the process list.
+# A fine-grained token with "Contents: Read-only" on the nightly-update repo is enough.
+get_github_token() {
+  [ -n "$GH_TOKEN_CACHE" ] && return 0
+  GH_TOKEN_CACHE="${PABERT_GITHUB_TOKEN:-${GITHUB_TOKEN:-}}"
+  if [ -z "$GH_TOKEN_CACHE" ] && have gh && gh auth status >/dev/null 2>&1; then
+    GH_TOKEN_CACHE="$(gh auth token 2>/dev/null)"
+    [ -n "$GH_TOKEN_CACHE" ] && log_plain INFO "using the token of the GitHub CLI"
+  fi
+  if [ -z "$GH_TOKEN_CACHE" ] && [ "$ASSUME_YES" -eq 0 ] && [ -r /dev/tty ]; then
+    info "The nightly-update job is in a private repository ($NIGHTLY_REPO)."
+    info "Create a fine-grained token with read-only 'Contents' access to that repo: https://github.com/settings/personal-access-tokens/new"
+    printf '  %s?%s GitHub token (input hidden): ' "$C_ACCENT" "$C_RESET"
+    read -r -s GH_TOKEN_CACHE </dev/tty; echo
+  fi
+  [ -n "$GH_TOKEN_CACHE" ]
+}
+
+# fetch_private_file PATH-IN-REPO DEST
+#   PABERT_NIGHTLY_LOCAL_DIR=<checkout> takes the file from a local checkout (development/testing).
+fetch_private_file() {
+  local path="$1" dest="$2" code
+  if [ -n "${PABERT_NIGHTLY_LOCAL_DIR:-}" ] && [ -r "$PABERT_NIGHTLY_LOCAL_DIR/$path" ]; then
+    log_plain INFO "using local copy $PABERT_NIGHTLY_LOCAL_DIR/$path"
+    cp "$PABERT_NIGHTLY_LOCAL_DIR/$path" "$dest"; return 0
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then dry "Fetch $path from private repo $NIGHTLY_REPO"; return 0; fi
+  get_github_token || { err "No GitHub token available for the private repo $NIGHTLY_REPO (set PABERT_GITHUB_TOKEN, or run 'gh auth login')."; return 1; }
+  log_plain CMD "fetch $NIGHTLY_REPO/$path (ref $NIGHTLY_REF) with a token"
+  code=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN_CACHE" | curl -sSL --config - \
+    -H "Accept: application/vnd.github.raw+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+    --retry 2 --connect-timeout 15 -o "$dest" -w '%{http_code}' \
+    "https://api.github.com/repos/$NIGHTLY_REPO/contents/$path?ref=$NIGHTLY_REF" 2>>"$LOG_FILE")
+  case "$code" in
+    200) [ -s "$dest" ] || { err "Empty file received for $path"; return 1; } ;;
+    401) err "GitHub rejected the token (expired or invalid)."; GH_TOKEN_CACHE=""; return 1 ;;
+    403) err "GitHub refused access (token without permission or rate limited)."; return 1 ;;
+    404) err "$path not found in $NIGHTLY_REPO, or the token has no access to that repo."; return 1 ;;
+    *)   err "GitHub answered HTTP $code for $path."; return 1 ;;
+  esac
+}
+
 # Read one KEY from the env file ('' when missing). Needs root to read it.
 env_value() {
   priv cat "$NIGHTLY_ENV" 2>/dev/null | sed -n "s/^$1=//p" | head -n1 | tr -d "'\""
@@ -910,6 +1169,7 @@ action_nightly() {
   fi
   info "Installs: dockcheck + regctl + jq, /usr/local/bin/nightly-update.sh, systemd timer (daily 04:00)."
   info "Containers are updated through dockcheck as user '$TARGET_USER', then apt dist-upgrade, then a reboot only if needed."
+  info "The job itself is fetched from the private repository $NIGHTLY_REPO, so a GitHub token with read access is needed."
   confirm "Continue?" || { info "Cancelled."; return 0; }
   ensure_sudo
 
@@ -985,7 +1245,7 @@ action_nightly() {
   step "Script and systemd units"
   local f rc changed=0 dst mode
   for f in nightly-update.sh nightly-update.service nightly-update.timer; do
-    fetch_repo_file "nightly-update/$f" "$TMP_DIR/$f" || { err "Could not fetch nightly-update/$f"; summary; return 1; }
+    fetch_private_file "files/$f" "$TMP_DIR/$f" || { err "Could not fetch $f from the private repo."; summary; return 1; }
     case "$f" in
       *.sh) dst="$NIGHTLY_SCRIPT_DST"; mode=750 ;;
       *)    dst="$NIGHTLY_UNIT_DIR/$f"; mode=644 ;;
@@ -1083,7 +1343,7 @@ $DISPLAY_NAME $VERSION
 Usage: $SCRIPT_NAME.sh [options] [action]
 
 Actions (without an action the menu is shown):
-  defaults   Starship, fastfetch at logon, autosuggestions, Arimo Nerd Font
+  defaults   Starship, fastfetch at logon, autosuggestions, FiraCode Nerd Font, btop, fzf, motd, timezone, NTP
   docker     Install Docker
   nightly    Install the nightly update script and schedule (Linux)
 
@@ -1096,7 +1356,10 @@ Options:
 
 Environment: NO_COLOR, PABERT_BRANCH, PABERT_LOCAL_DIR (local checkout for the
 configs), PABERT_FORCE_FONTS=1 (install fonts on a headless Linux server),
-PUSHOVER_TOKEN / PUSHOVER_USER (with --yes, for the nightly action).
+PUSHOVER_TOKEN / PUSHOVER_USER and PABERT_GITHUB_TOKEN (with --yes, for the nightly action).
+
+The nightly action downloads its files from a private GitHub repository: it uses
+PABERT_GITHUB_TOKEN / GITHUB_TOKEN, else the GitHub CLI login, else asks for a token.
 EOF
 }
 
