@@ -32,6 +32,7 @@
 # v20261217.3 - chrony without drop-in directory (AlmaLinux 8): managed pool block in chrony.conf.
 # v20261217.4 - Nightly update also on dnf systems (AlmaLinux/Rocky/RHEL); author field now "Pabert".
 # v20261217.5 - nightly-update moved to the public repo pabert-nightly-update: no GitHub token needed anymore.
+# v20261217.6 - Menu option 4 renamed to "Check versions".
 #==============================================================================
 
 # Compatible with bash 3.2 (the bash that ships with macOS): no associative
@@ -45,7 +46,7 @@ set -o pipefail
 #------------------------------------------------------------------------------
 SCRIPT_NAME="pabert-configurator"
 DISPLAY_NAME="Pabert configurator"
-VERSION="v20261217.5"
+VERSION="v20261217.6"
 
 # Where the configs and the nightly-update files are pulled from.
 # PABERT_BRANCH / PABERT_RAW_BASE can be set to test a branch or a fork.
@@ -1383,7 +1384,7 @@ draw_menu() {
   printf '   %s1%s  %sDefault customizations%s   %sStarship, fastfetch, autosuggest, font%s\n       %s\n\n' "$C_ACCENT$C_BOLD" "$C_RESET" "$C_TEXT" "$C_RESET" "$C_MUTED" "$C_RESET" "$(status_defaults)"
   printf '   %s2%s  %sInstall Docker%s\n       %s\n\n' "$C_ACCENT$C_BOLD" "$C_RESET" "$C_TEXT" "$C_RESET" "$(status_docker)"
   printf '   %s3%s  %sInstall nightly update script and schedule%s\n       %s\n\n' "$C_ACCENT$C_BOLD" "$C_RESET" "$C_TEXT" "$C_RESET" "$(status_nightly)"
-  printf '   %s4%s  %sRefresh configs%s   %sPull newer Starship / fastfetch configs from GitHub%s\n\n' "$C_ACCENT$C_BOLD" "$C_RESET" "$C_TEXT" "$C_RESET" "$C_MUTED" "$C_RESET"
+  printf '   %s4%s  %sCheck versions%s   %sPull newer Starship / fastfetch configs from GitHub%s\n\n' "$C_ACCENT$C_BOLD" "$C_RESET" "$C_TEXT" "$C_RESET" "$C_MUTED" "$C_RESET"
   printf '   %sq%s  %sQuit%s\n\n' "$C_MUTED$C_BOLD" "$C_RESET" "$C_MUTED" "$C_RESET"
   [ "$DRY_RUN" -eq 1 ] && printf '   %s%s DRY RUN: nothing will be changed%s\n\n' "$C_WARN" "$S_WARN" "$C_RESET"
 }
