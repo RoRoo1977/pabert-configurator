@@ -41,9 +41,8 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/RoRoo1977/pabert-configu
      Skipped on headless Linux servers (the font is drawn by the terminal on *your* computer).
 2. **Install Docker**: Docker Desktop via Homebrew on macOS; on Linux the official repository (through get.docker.com, or pacman), service enabled, your user added to the `docker` group.
 3. **Install nightly update script and schedule** (Linux, apt or dnf + systemd): dockcheck container updates, `apt dist-upgrade` or `dnf upgrade`, silent Pushover message, reboot only if needed, every night at 04:00. Asks for the Pushover keys and stores them in `/etc/nightly-update.env` (chmod 600, never in git).
-   The job lives in a **private** repository, so this option needs a GitHub token with read access to it:
-   `PABERT_GITHUB_TOKEN` or `GITHUB_TOKEN` in the environment, else the GitHub CLI login (`gh auth login`), else the script asks for one (input hidden).
-. **Refresh configs**: compares the installed Starship and fastfetch configs with the ones on GitHub, shows the differences and replaces the changed ones after confirmation (old file is backed up). Only files this script installed are touched.
+   The job comes from the public repository [pabert-nightly-update](https://github.com/RoRoo1977/pabert-nightly-update); no token needed.
+4. **Refresh configs**: compares the installed Starship and fastfetch configs with the ones on GitHub, shows the differences and replaces the changed ones after confirmation (old file is backed up). Only files this script installed are touched.
 
 ## Self update
 
@@ -83,3 +82,4 @@ and `PABERT_BRANCH=<branch>` pulls from another branch.
 - v20261217.2 - Self update: newer version on GitHub is picked up and the script restarts itself.
 - v20261217.3 - chrony without drop-in directory (older RHEL family): the NTP pool goes in a managed block in chrony.conf.
 - v20261217.4 - Nightly update also on dnf systems (AlmaLinux/Rocky/RHEL).
+- v20261217.5 - nightly-update moved to the public repo `pabert-nightly-update`; the GitHub token is no longer needed.

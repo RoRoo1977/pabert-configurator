@@ -31,6 +31,7 @@
 #               and restarts (PABERT_NO_UPDATE=1 to skip).
 # v20261217.3 - chrony without drop-in directory (AlmaLinux 8): managed pool block in chrony.conf.
 # v20261217.4 - Nightly update also on dnf systems (AlmaLinux/Rocky/RHEL); author field now "Pabert".
+# v20261217.5 - nightly-update moved to the public repo pabert-nightly-update: no GitHub token needed anymore.
 #==============================================================================
 
 # Compatible with bash 3.2 (the bash that ships with macOS): no associative
@@ -44,7 +45,7 @@ set -o pipefail
 #------------------------------------------------------------------------------
 SCRIPT_NAME="pabert-configurator"
 DISPLAY_NAME="Pabert configurator"
-VERSION="v20261217.4"
+VERSION="v20261217.5"
 
 # Where the configs and the nightly-update files are pulled from.
 # PABERT_BRANCH / PABERT_RAW_BASE can be set to test a branch or a fork.
@@ -79,10 +80,10 @@ NTP_SERVER="nl.pool.ntp.org"
 MOTD_FILE="/etc/motd"
 NTP_MARKER="${SYS_DIR}/ntp-server"      # macOS only: remembers what we set (systemsetup needs root to read it)
 
-# Nightly update. The job lives in a PRIVATE repo, so it is fetched through the
-# GitHub API with a token (see get_github_token).
-NIGHTLY_REPO="RoRoo1977/nightly-update"
+# Nightly update. The job lives in its own public repo and is fetched from there.
+NIGHTLY_REPO="RoRoo1977/pabert-nightly-update"
 NIGHTLY_REF="${PABERT_NIGHTLY_REF:-main}"
+NIGHTLY_RAW_BASE="${PABERT_NIGHTLY_RAW_BASE:-https://raw.githubusercontent.com/${NIGHTLY_REPO}/${NIGHTLY_REF}}"
 NIGHTLY_SCRIPT_DST="/usr/local/bin/nightly-update.sh"
 NIGHTLY_ENV="/etc/nightly-update.env"
 NIGHTLY_UNIT_DIR="/etc/systemd/system"
@@ -102,7 +103,6 @@ BREW="" BREW_PREFIX=""
 TMP_DIR=""
 LOG_FILE=""
 APT_UPDATED=0
-GH_TOKEN_CACHE=""       # GitHub token, kept in memory only, never logged
 
 # Counters used for the summary after each menu action
 N_OK=0 N_SKIP=0 N_WARN=0 N_ERR=0
@@ -1201,53 +1201,17 @@ action_docker() {
 #------------------------------------------------------------------------------
 # 10. Action 3 - Nightly update script and schedule (Linux, apt or dnf + systemd)
 #------------------------------------------------------------------------------
-# --- Private repo access ---------------------------------------------------------
-# The nightly-update job lives in a private repository, so it is fetched through
-# the GitHub API with a token. The token is looked up in this order:
-#   1. PABERT_GITHUB_TOKEN or GITHUB_TOKEN in the environment
-#   2. the GitHub CLI, when installed and logged in (gh auth token)
-#   3. asked for interactively (input is hidden)
-# It lives only in memory (GH_TOKEN_CACHE): never written to the log or to disk,
-# and handed to curl through stdin so it does not show up in the process list.
-# A fine-grained token with "Contents: Read-only" on the nightly-update repo is enough.
-get_github_token() {
-  [ -n "$GH_TOKEN_CACHE" ] && return 0
-  GH_TOKEN_CACHE="${PABERT_GITHUB_TOKEN:-${GITHUB_TOKEN:-}}"
-  if [ -z "$GH_TOKEN_CACHE" ] && have gh && gh auth status >/dev/null 2>&1; then
-    GH_TOKEN_CACHE="$(gh auth token 2>/dev/null)"
-    [ -n "$GH_TOKEN_CACHE" ] && log_plain INFO "using the token of the GitHub CLI"
-  fi
-  if [ -z "$GH_TOKEN_CACHE" ] && [ "$ASSUME_YES" -eq 0 ] && [ -r /dev/tty ]; then
-    info "The nightly-update job is in a private repository ($NIGHTLY_REPO)."
-    info "Create a fine-grained token with read-only 'Contents' access to that repo: https://github.com/settings/personal-access-tokens/new"
-    printf '  %s?%s GitHub token (input hidden): ' "$C_ACCENT" "$C_RESET"
-    read -r -s GH_TOKEN_CACHE </dev/tty; echo
-  fi
-  [ -n "$GH_TOKEN_CACHE" ]
-}
-
-# fetch_private_file PATH-IN-REPO DEST
+# fetch_nightly_file PATH-IN-REPO DEST
 #   PABERT_NIGHTLY_LOCAL_DIR=<checkout> takes the file from a local checkout (development/testing).
-fetch_private_file() {
-  local path="$1" dest="$2" code
+fetch_nightly_file() {
+  local path="$1" dest="$2"
   if [ -n "${PABERT_NIGHTLY_LOCAL_DIR:-}" ] && [ -r "$PABERT_NIGHTLY_LOCAL_DIR/$path" ]; then
     log_plain INFO "using local copy $PABERT_NIGHTLY_LOCAL_DIR/$path"
     cp "$PABERT_NIGHTLY_LOCAL_DIR/$path" "$dest"; return 0
   fi
-  if [ "$DRY_RUN" -eq 1 ]; then dry "Fetch $path from private repo $NIGHTLY_REPO"; return 0; fi
-  get_github_token || { err "No GitHub token available for the private repo $NIGHTLY_REPO (set PABERT_GITHUB_TOKEN, or run 'gh auth login')."; return 1; }
-  log_plain CMD "fetch $NIGHTLY_REPO/$path (ref $NIGHTLY_REF) with a token"
-  code=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN_CACHE" | curl -sSL --config - \
-    -H "Accept: application/vnd.github.raw+json" -H "X-GitHub-Api-Version: 2022-11-28" \
-    --retry 2 --connect-timeout 15 -o "$dest" -w '%{http_code}' \
-    "https://api.github.com/repos/$NIGHTLY_REPO/contents/$path?ref=$NIGHTLY_REF" 2>>"$LOG_FILE")
-  case "$code" in
-    200) [ -s "$dest" ] || { err "Empty file received for $path"; return 1; } ;;
-    401) err "GitHub rejected the token (expired or invalid)."; GH_TOKEN_CACHE=""; return 1 ;;
-    403) err "GitHub refused access (token without permission or rate limited)."; return 1 ;;
-    404) err "$path not found in $NIGHTLY_REPO, or the token has no access to that repo."; return 1 ;;
-    *)   err "GitHub answered HTTP $code for $path."; return 1 ;;
-  esac
+  download "$NIGHTLY_RAW_BASE/$path" "$dest" || return 1
+  [ "$DRY_RUN" -eq 1 ] && return 0
+  [ -s "$dest" ] || { err "Downloaded file is empty: $path"; return 1; }
 }
 
 # Read one KEY from the env file ('' when missing). Needs root to read it.
@@ -1272,7 +1236,7 @@ action_nightly() {
   fi
   info "Installs: dockcheck + regctl + jq, /usr/local/bin/nightly-update.sh, systemd timer (daily 04:00)."
   info "Containers are updated through dockcheck as user '$TARGET_USER', then the OS update ($PKG), then a reboot only if needed."
-  info "The job itself is fetched from the private repository $NIGHTLY_REPO, so a GitHub token with read access is needed."
+  info "The job itself comes from github.com/$NIGHTLY_REPO."
   confirm "Continue?" || { info "Cancelled."; return 0; }
   ensure_sudo
 
@@ -1350,7 +1314,7 @@ action_nightly() {
   step "Script and systemd units"
   local f rc changed=0 dst mode
   for f in nightly-update.sh nightly-update.service nightly-update.timer; do
-    fetch_private_file "files/$f" "$TMP_DIR/$f" || { err "Could not fetch $f from the private repo."; summary; return 1; }
+    fetch_nightly_file "files/$f" "$TMP_DIR/$f" || { err "Could not fetch $f from $NIGHTLY_REPO."; summary; return 1; }
     case "$f" in
       *.sh) dst="$NIGHTLY_SCRIPT_DST"; mode=750 ;;
       *)    dst="$NIGHTLY_UNIT_DIR/$f"; mode=644 ;;
@@ -1465,10 +1429,7 @@ Options:
 Environment: NO_COLOR, PABERT_BRANCH, PABERT_LOCAL_DIR (local checkout for the
 configs), PABERT_FORCE_FONTS=1 (install fonts on a headless Linux server),
 PABERT_NO_UPDATE=1 (skip the check for a newer script version),
-PUSHOVER_TOKEN / PUSHOVER_USER and PABERT_GITHUB_TOKEN (with --yes, for the nightly action).
-
-The nightly action downloads its files from a private GitHub repository: it uses
-PABERT_GITHUB_TOKEN / GITHUB_TOKEN, else the GitHub CLI login, else asks for a token.
+PUSHOVER_TOKEN / PUSHOVER_USER (with --yes, for the nightly action).
 EOF
 }
 
