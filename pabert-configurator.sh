@@ -29,6 +29,7 @@
 #               action "refresh": compares installed Starship/fastfetch configs with GitHub.
 # v20261217.2 - Self update: when run from a file, checks GitHub for a newer version, replaces itself
 #               and restarts (PABERT_NO_UPDATE=1 to skip).
+# v20261217.3 - chrony without drop-in directory (AlmaLinux 8): managed pool block in chrony.conf.
 #==============================================================================
 
 # Compatible with bash 3.2 (the bash that ships with macOS): no associative
@@ -42,7 +43,7 @@ set -o pipefail
 #------------------------------------------------------------------------------
 SCRIPT_NAME="pabert-configurator"
 DISPLAY_NAME="Pabert configurator"
-VERSION="v20261217.2"
+VERSION="v20261217.3"
 
 # Where the configs and the nightly-update files are pulled from.
 # PABERT_BRANCH / PABERT_RAW_BASE can be set to test a branch or a fork.
@@ -540,6 +541,11 @@ TIMESYNCD_DROPIN="/etc/systemd/timesyncd.conf.d/pabert.conf"
 # Where a chrony drop-in has to go, derived from the main chrony.conf of the
 # distro (Debian/Ubuntu: confdir, Fedora/RHEL: include/sourcedir). Non-zero when
 # chrony is not installed or has no drop-in directory.
+chrony_main_conf() {
+  local f
+  for f in /etc/chrony/chrony.conf /etc/chrony.conf; do [ -f "$f" ] && { echo "$f"; return 0; }; done
+  return 1
+}
 chrony_dropin_path() {
   local main="" f d
   for f in /etc/chrony/chrony.conf /etc/chrony.conf; do [ -f "$f" ] && { main="$f"; break; }; done
@@ -553,10 +559,11 @@ chrony_dropin_path() {
   return 1
 }
 chk_ntp() {
-  local p
+  local p m
   if [ "$OS" = "macos" ]; then grep -qx "$NTP_SERVER" "$NTP_MARKER" 2>/dev/null; return; fi
   [ -f "$TIMESYNCD_DROPIN" ] && return 0
   p=$(chrony_dropin_path) && [ -f "$p" ] && return 0
+  m=$(chrony_main_conf) && grep -qF "$MARK_BEGIN" "$m" 2>/dev/null && return 0
   return 1
 }
 chk_autosuggest() {
@@ -794,6 +801,32 @@ setup_timezone() {
   fi
 }
 
+# Set the NTP pool for chrony. Older chrony (e.g. AlmaLinux 8) has no drop-in
+# directory: then a managed block goes into the main chrony.conf instead.
+# chrony_set_pool SERVICE
+chrony_set_pool() {
+  local service="$1" path main blk="$TMP_DIR/chrony-block" cf="$TMP_DIR/ntp-dropin" rc
+  if path=$(chrony_dropin_path); then
+    printf '# Managed by %s\npool %s iburst\n' "$DISPLAY_NAME" "$NTP_SERVER" >"$cf"
+    write_ntp_dropin "$path" "$cf" "$service"; return
+  fi
+  main=$(chrony_main_conf) || { warn "chrony.conf not found; set 'pool $NTP_SERVER iburst' manually."; return 0; }
+  info "chrony has no drop-in directory, using a managed block in $main."
+  {
+    echo "$MARK_BEGIN"
+    echo "# Managed by $DISPLAY_NAME - changes inside this block are overwritten."
+    echo "pool $NTP_SERVER iburst"
+    echo "$MARK_END"
+  } >"$blk"
+  upsert_block "$main" "$blk" 1; rc=$?
+  case "$rc" in
+    0) ok "NTP pool added to $main"
+       sudo_run "Restart $service" systemctl restart "$service" || { err "Could not restart $service."; return 1; } ;;
+    2) skip "NTP pool in $main up to date" ;;
+    *) err "Could not update $main"; return 1 ;;
+  esac
+}
+
 # Write a one-line NTP drop-in and restart the client when it changed.
 # write_ntp_dropin PATH CONTENT-FILE SERVICE
 write_ntp_dropin() {
@@ -827,9 +860,7 @@ setup_ntp() {
       warn "NTP client '$client' is running; not replacing it. Point it to $NTP_SERVER manually."
       return 0 ;;
     chrony|chronyd)
-      if ! path=$(chrony_dropin_path); then warn "chrony has no drop-in directory in its config; set 'pool $NTP_SERVER iburst' manually."; return 0; fi
-      printf '# Managed by %s\npool %s iburst\n' "$DISPLAY_NAME" "$NTP_SERVER" >"$cf"
-      write_ntp_dropin "$path" "$cf" "$client" || return 1
+      chrony_set_pool "$client" || return 1
       warn "chrony: the distro's default pool/servers stay active next to $NTP_SERVER."
       return 0 ;;
   esac
@@ -840,9 +871,7 @@ setup_ntp() {
     pkg_install chrony || { err "Could not install chrony."; return 1; }
     sudo_run "Enable chrony" systemctl enable --now chronyd || { err "Could not start chronyd."; return 1; }
     [ "$DRY_RUN" -eq 1 ] && return 0
-    path=$(chrony_dropin_path) || { warn "chrony has no drop-in directory; set 'pool $NTP_SERVER iburst' manually."; return 0; }
-    printf '# Managed by %s\npool %s iburst\n' "$DISPLAY_NAME" "$NTP_SERVER" >"$cf"
-    write_ntp_dropin "$path" "$cf" chronyd
+    chrony_set_pool chronyd
     return
   fi
   if ! systemctl list-unit-files systemd-timesyncd.service 2>/dev/null | grep -q timesyncd; then

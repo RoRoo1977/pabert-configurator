@@ -81,3 +81,4 @@ and `PABERT_BRANCH=<branch>` pulls from another branch.
 - v20261215.2 - FiraCode instead of Arimo; btop, fzf, empty motd, timezone and NTP; nightly-update now comes from the private repo.
 - v20261217.1 - AlmaLinux/Rocky/RHEL: EPEL is enabled first (btop, fzf); new option 4 / action `refresh` to pull changed configs from GitHub.
 - v20261217.2 - Self update: newer version on GitHub is picked up and the script restarts itself.
+- v20261217.3 - chrony without drop-in directory (older RHEL family): the NTP pool goes in a managed block in chrony.conf.
