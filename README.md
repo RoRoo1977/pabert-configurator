@@ -20,7 +20,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/RoRoo1977/pabert-configu
 
 | Option | Meaning |
 |---|---|
-| `defaults` / `docker` / `nightly` | run that action without the menu |
+| `defaults` / `docker` / `nightly` / `refresh` | run that action without the menu |
 | `--dry-run` | show what would be done, change nothing |
 | `--yes`, `-y` | do not ask for confirmation |
 | `--no-color` | plain output (also honours `NO_COLOR`) |
@@ -43,7 +43,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/RoRoo1977/pabert-configu
 3. **Install nightly update script and schedule** (Linux, apt + systemd): dockcheck container updates, `apt dist-upgrade`, silent Pushover message, reboot only if needed, every night at 04:00. Asks for the Pushover keys and stores them in `/etc/nightly-update.env` (chmod 600, never in git).
    The job lives in a **private** repository, so this option needs a GitHub token with read access to it:
    `PABERT_GITHUB_TOKEN` or `GITHUB_TOKEN` in the environment, else the GitHub CLI login (`gh auth login`), else the script asks for one (input hidden).
-   The token is kept in memory only: not logged, not written to disk.
+. **Refresh configs**: compares the installed Starship and fastfetch configs with the ones on GitHub, shows the differences and replaces the changed ones after confirmation (old file is backed up). Only files this script installed are touched.
 
 ## How changes are made
 
@@ -75,3 +75,4 @@ and `PABERT_BRANCH=<branch>` pulls from another branch.
 
 - v20261215.1 - Initial version: menu, default customizations, Docker, nightly update.
 - v20261215.2 - FiraCode instead of Arimo; btop, fzf, empty motd, timezone and NTP; nightly-update now comes from the private repo.
+- v20261217.1 - AlmaLinux/Rocky/RHEL: EPEL is enabled first (btop, fzf); new option 4 / action `refresh` to pull changed configs from GitHub.

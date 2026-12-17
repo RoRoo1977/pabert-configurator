@@ -2,7 +2,7 @@
 #==============================================================================
 # Script      : pabert-configurator.sh  ("Pabert configurator")
 # Author      : Pabert
-# Date        : 2026-12-15
+# Date        : 2026-12-17
 # Description : Menu driven setup of sane defaults on new macOS / Linux machines.
 #                 1. Default customizations: Starship prompt, fastfetch at logon
 #                    (system wide, same for every user), btop, fzf, autosuggestions
@@ -10,6 +10,7 @@
 #                    Europe/Amsterdam and NTP via nl.pool.ntp.org.
 #                 2. Install Docker.
 #                 3. Install the nightly update script and its schedule (Linux).
+#                 4. Refresh the installed configs from GitHub when they changed.
 #               Every step checks first whether it is already done, so the
 #               script can safely be run again and again (idempotent).
 # Usage       : bash pabert-configurator.sh [options] [defaults|docker|nightly]
@@ -24,6 +25,8 @@
 # v20261215.2 - FiraCode instead of Arimo; added btop, fzf, empty /etc/motd, timezone and NTP;
 #               nightly-update is now fetched from the private repo (needs a GitHub token)
 #               instead of a public copy.
+# v20261217.1 - AlmaLinux/Rocky/RHEL: enable EPEL first (btop, fzf); new menu option 4 and
+#               action "refresh": compares installed Starship/fastfetch configs with GitHub.
 #==============================================================================
 
 # Compatible with bash 3.2 (the bash that ships with macOS): no associative
@@ -37,7 +40,7 @@ set -o pipefail
 #------------------------------------------------------------------------------
 SCRIPT_NAME="pabert-configurator"
 DISPLAY_NAME="Pabert configurator"
-VERSION="v20261215.2"
+VERSION="v20261217.1"
 
 # Where the configs and the nightly-update files are pulled from.
 # PABERT_BRANCH / PABERT_RAW_BASE can be set to test a branch or a fork.
@@ -89,7 +92,7 @@ USE_COLOR=1
 ACTION=""
 
 # Run-state, filled in by detect_platform / init_user
-OS="" ARCH="" PKG="" DISTRO="" OS_PRETTY=""
+OS="" ARCH="" PKG="" DISTRO="" DISTRO_LIKE="" OS_PRETTY=""
 TARGET_USER="" TARGET_HOME=""
 BREW="" BREW_PREFIX=""
 TMP_DIR=""
@@ -243,7 +246,7 @@ detect_platform() {
       if [ -r /etc/os-release ]; then
         # shellcheck disable=SC1091
         . /etc/os-release
-        DISTRO="${ID:-unknown}"; OS_PRETTY="${PRETTY_NAME:-Linux}"
+        DISTRO="${ID:-unknown}"; OS_PRETTY="${PRETTY_NAME:-Linux}"; DISTRO_LIKE="${ID_LIKE:-}"
       fi
       if have apt-get; then PKG="apt"
       elif have dnf; then PKG="dnf"
@@ -599,6 +602,29 @@ status_nightly() {
 #------------------------------------------------------------------------------
 # 8. Action 1 - Default customizations
 #------------------------------------------------------------------------------
+
+# --- 8.0 EPEL (RHEL family) ------------------------------------------------------
+# btop, fzf and (on older releases) fastfetch are not in the base repositories
+# of AlmaLinux / Rocky / RHEL / CentOS Stream, they come from EPEL.
+is_el() {
+  [ "$PKG" = "dnf" ] || return 1
+  case " $DISTRO $DISTRO_LIKE " in
+    *" rhel "*|*" centos "*|*" almalinux "*|*" rocky "*) return 0 ;;
+  esac
+  return 1
+}
+
+setup_epel() {
+  is_el || return 0
+  step "EPEL repository (extra packages for the RHEL family)"
+  if pkg_installed epel-release; then skip "epel-release installed"; return 0; fi
+  if pkg_install epel-release; then
+    ok "EPEL enabled"
+  else
+    # On real RHEL epel-release is not in the default repositories.
+    warn "Could not install epel-release; btop and fzf may be unavailable. On RHEL install it from https://dl.fedoraproject.org/pub/epel/"
+  fi
+}
 
 # --- 8.1 Starship ------------------------------------------------------------
 setup_starship() {
@@ -1023,6 +1049,7 @@ action_defaults() {
   else
     [ -n "$PKG" ] || { err "No supported package manager (apt, dnf, pacman) found."; summary; return 1; }
     ensure_cmd curl curl curl || { summary; return 1; }
+    setup_epel
   fi
 
   setup_starship
@@ -1034,6 +1061,50 @@ action_defaults() {
   setup_font
   summary
   info "Open a new terminal (or log out and in) to see the result."
+}
+
+#------------------------------------------------------------------------------
+# 8b. Action 4 - Refresh configs
+#     Compares the installed configs with the current ones on GitHub and
+#     installs the ones that changed. Only touches files this script installed.
+#------------------------------------------------------------------------------
+
+# refresh_one LABEL REPO-PATH DEST MODE USE_SUDO
+refresh_one() {
+  local label="$1" rel="$2" dest="$3" mode="$4" use_sudo="$5" tmp rc cur
+  tmp="$TMP_DIR/refresh.$(basename "$rel")"
+  if [ "$DRY_RUN" -eq 1 ]; then dry "Compare $dest with $rel on GitHub"; return 0; fi
+  if [ ! -e "$dest" ]; then
+    info "$label is not installed ($dest), run option 1 first."
+    return 0
+  fi
+  fetch_repo_file "$rel" "$tmp" || { err "Could not fetch $rel"; return 1; }
+  local same=1
+  if [ "$use_sudo" -eq 1 ]; then priv cmp -s "$tmp" "$dest" && same=0; else cmp -s "$tmp" "$dest" && same=0; fi
+  if [ "$same" -eq 0 ]; then skip "$label is up to date"; return 0; fi
+
+  info "$label differs from the version online:"
+  cur="$TMP_DIR/refresh.current"
+  if [ "$use_sudo" -eq 1 ]; then priv cat "$dest" >"$cur" 2>/dev/null; else cat "$dest" >"$cur" 2>/dev/null; fi
+  diff -u --label "installed" --label "online" "$cur" "$tmp" 2>/dev/null | head -n 60 | stream_out
+  confirm "Replace the installed $label with the online version? (old one is backed up)" || { info "Left $label as it is."; return 0; }
+  install_if_changed "$tmp" "$dest" "$mode" "$use_sudo"; rc=$?
+  case "$rc" in
+    0) ok "$label updated: $dest" ;;
+    2) skip "$label is up to date" ;;
+    *) err "Could not update $label." ;;
+  esac
+}
+
+action_refresh() {
+  N_OK=0 N_SKIP=0 N_WARN=0 N_ERR=0
+  step "Refresh configs from GitHub ($REPO_OWNER/$REPO_NAME, branch $REPO_BRANCH)"
+  info "Checks whether the Starship and fastfetch configs online differ from the installed ones."
+  have curl || { err "curl is required."; summary; return 1; }
+  [ -n "$LOCAL_SRC" ] || ensure_sudo
+  refresh_one "Starship config" "configs/starship.toml" "$TARGET_HOME/.config/starship.toml" 644 0
+  refresh_one "fastfetch config" "configs/fastfetch.jsonc" "$FETCH_CONF_SYS" 644 1
+  summary
 }
 
 #------------------------------------------------------------------------------
@@ -1314,21 +1385,23 @@ draw_menu() {
   printf '   %s1%s  %sDefault customizations%s   %sStarship, fastfetch, autosuggest, font%s\n       %s\n\n' "$C_ACCENT$C_BOLD" "$C_RESET" "$C_TEXT" "$C_RESET" "$C_MUTED" "$C_RESET" "$(status_defaults)"
   printf '   %s2%s  %sInstall Docker%s\n       %s\n\n' "$C_ACCENT$C_BOLD" "$C_RESET" "$C_TEXT" "$C_RESET" "$(status_docker)"
   printf '   %s3%s  %sInstall nightly update script and schedule%s\n       %s\n\n' "$C_ACCENT$C_BOLD" "$C_RESET" "$C_TEXT" "$C_RESET" "$(status_nightly)"
+  printf '   %s4%s  %sRefresh configs%s   %sPull newer Starship / fastfetch configs from GitHub%s\n\n' "$C_ACCENT$C_BOLD" "$C_RESET" "$C_TEXT" "$C_RESET" "$C_MUTED" "$C_RESET"
   printf '   %sq%s  %sQuit%s\n\n' "$C_MUTED$C_BOLD" "$C_RESET" "$C_MUTED" "$C_RESET"
   [ "$DRY_RUN" -eq 1 ] && printf '   %s%s DRY RUN: nothing will be changed%s\n\n' "$C_WARN" "$S_WARN" "$C_RESET"
 }
 
 main_menu() {
-  [ -r /dev/tty ] || die "No terminal available for the menu. Pass an action instead: defaults | docker | nightly"
+  [ -r /dev/tty ] || die "No terminal available for the menu. Pass an action instead: defaults | docker | nightly | refresh"
   local choice
   while true; do
     draw_menu
-    printf '  %sChoose an option [1-3, q]:%s ' "$C_PRIMARY" "$C_RESET"
+    printf '  %sChoose an option [1-4, q]:%s ' "$C_PRIMARY" "$C_RESET"
     read -r choice </dev/tty || break
     case "$choice" in
       1) action_defaults; pause ;;
       2) action_docker;   pause ;;
       3) action_nightly;  pause ;;
+      4) action_refresh;  pause ;;
       q|Q|0|quit|exit) break ;;
       *) warn "Unknown option '$choice'."; sleep 1 ;;
     esac
@@ -1346,6 +1419,7 @@ Actions (without an action the menu is shown):
   defaults   Starship, fastfetch at logon, autosuggestions, FiraCode Nerd Font, btop, fzf, motd, timezone, NTP
   docker     Install Docker
   nightly    Install the nightly update script and schedule (Linux)
+  refresh    Compare the installed configs with GitHub and update changed ones
 
 Options:
   --dry-run    Show what would be done, change nothing
@@ -1375,7 +1449,7 @@ main() {
       --no-color) USE_COLOR=0 ;;
       --version) echo "$DISPLAY_NAME $VERSION"; exit 0 ;;
       --help|-h) usage; exit 0 ;;
-      defaults|docker|nightly) ACTION="$arg" ;;
+      defaults|docker|nightly|refresh) ACTION="$arg" ;;
       *) echo "Unknown argument: $arg (try --help)" >&2; exit 2 ;;
     esac
   done
@@ -1403,6 +1477,7 @@ main() {
     defaults) action_defaults ;;
     docker)   action_docker ;;
     nightly)  action_nightly ;;
+    refresh)  action_refresh ;;
     *)        main_menu ;;
   esac
   log_plain INFO "===== finished ====="

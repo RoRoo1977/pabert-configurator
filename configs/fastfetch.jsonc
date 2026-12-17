@@ -13,12 +13,12 @@
     "break",
     {
     "type": "os",
-    "key": " DISTRO",
+    "key": " DISTRO",
     "keyColor": "yellow"
     },
     {
     "type": "kernel",
-    "key": "│ ├",
+    "key": "│ ├",
     "keyColor": "yellow"
     },
     {
@@ -28,13 +28,13 @@
     },
     {
     "type": "command",
-    "key": "│ ├",
+    "key": "│ ├",
     "keyColor": "yellow",
     "text": "if [ \"$(uname)\" = Darwin ]; then b=$(stat -f %B /); else b=$(stat -c %W /); fi; if [ \"${b:-0}\" -gt 0 ]; then echo $(( ($(date +%s) - b) / 86400 )) days; else echo n/a; fi"
     },
     {
     "type": "shell",
-    "key": "│ └",
+    "key": "│ └",
     "keyColor": "yellow"
     },
     {
