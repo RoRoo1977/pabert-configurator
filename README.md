@@ -45,6 +45,10 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/RoRoo1977/pabert-configu
    `PABERT_GITHUB_TOKEN` or `GITHUB_TOKEN` in the environment, else the GitHub CLI login (`gh auth login`), else the script asks for one (input hidden).
 . **Refresh configs**: compares the installed Starship and fastfetch configs with the ones on GitHub, shows the differences and replaces the changed ones after confirmation (old file is backed up). Only files this script installed are touched.
 
+## Self update
+
+When the script runs from a file, it compares its version with the one on GitHub at startup. If a newer one exists it asks to update, replaces itself (the old one is kept as `<script>.pabert-bak`) and restarts with the same arguments. The one-liner is always current, so it skips the check. No network, no problem: the check is silent. Skip it with `PABERT_NO_UPDATE=1`.
+
 ## How changes are made
 
 - Homebrew is used on macOS (installed first when missing). apt, dnf or pacman on Linux.
@@ -76,3 +80,4 @@ and `PABERT_BRANCH=<branch>` pulls from another branch.
 - v20261215.1 - Initial version: menu, default customizations, Docker, nightly update.
 - v20261215.2 - FiraCode instead of Arimo; btop, fzf, empty motd, timezone and NTP; nightly-update now comes from the private repo.
 - v20261217.1 - AlmaLinux/Rocky/RHEL: EPEL is enabled first (btop, fzf); new option 4 / action `refresh` to pull changed configs from GitHub.
+- v20261217.2 - Self update: newer version on GitHub is picked up and the script restarts itself.

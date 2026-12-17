@@ -27,6 +27,8 @@
 #               instead of a public copy.
 # v20261217.1 - AlmaLinux/Rocky/RHEL: enable EPEL first (btop, fzf); new menu option 4 and
 #               action "refresh": compares installed Starship/fastfetch configs with GitHub.
+# v20261217.2 - Self update: when run from a file, checks GitHub for a newer version, replaces itself
+#               and restarts (PABERT_NO_UPDATE=1 to skip).
 #==============================================================================
 
 # Compatible with bash 3.2 (the bash that ships with macOS): no associative
@@ -40,7 +42,7 @@ set -o pipefail
 #------------------------------------------------------------------------------
 SCRIPT_NAME="pabert-configurator"
 DISPLAY_NAME="Pabert configurator"
-VERSION="v20261217.1"
+VERSION="v20261217.2"
 
 # Where the configs and the nightly-update files are pulled from.
 # PABERT_BRANCH / PABERT_RAW_BASE can be set to test a branch or a fork.
@@ -1430,11 +1432,60 @@ Options:
 
 Environment: NO_COLOR, PABERT_BRANCH, PABERT_LOCAL_DIR (local checkout for the
 configs), PABERT_FORCE_FONTS=1 (install fonts on a headless Linux server),
+PABERT_NO_UPDATE=1 (skip the check for a newer script version),
 PUSHOVER_TOKEN / PUSHOVER_USER and PABERT_GITHUB_TOKEN (with --yes, for the nightly action).
 
 The nightly action downloads its files from a private GitHub repository: it uses
 PABERT_GITHUB_TOKEN / GITHUB_TOKEN, else the GitHub CLI login, else asks for a token.
 EOF
+}
+
+#------------------------------------------------------------------------------
+# 11b. Self update
+#      When the script runs from a real file (not the curl one-liner, which is
+#      always current), compare its VERSION with the one on GitHub. When newer:
+#      replace this file and restart with the same arguments. Silent when
+#      offline. Skip with PABERT_NO_UPDATE=1 or when PABERT_LOCAL_DIR is set.
+#------------------------------------------------------------------------------
+
+# ver_newer REMOTE LOCAL -> 0 when REMOTE is strictly newer. Format: vYYYYMMDD.N
+ver_newer() {
+  local r="${1#v}" l="${2#v}" rd ld rn ln
+  rd="${r%%.*}"; rn="${r#*.}"; ld="${l%%.*}"; ln="${l#*.}"
+  case "$rd$rn$ld$ln" in *[!0-9]*|"") return 1 ;; esac
+  [ "$rd" -gt "$ld" ] && return 0
+  [ "$rd" -eq "$ld" ] && [ "$rn" -gt "$ln" ] && return 0
+  return 1
+}
+
+# self_update SCRIPT-PATH ARGS...
+self_update() {
+  local self="$1" new remote_ver
+  shift
+  [ "${PABERT_NO_UPDATE:-0}" = "1" ] && return 0
+  [ "${PABERT_UPDATED:-0}" = "1" ] && return 0     # just restarted after an update
+  [ -n "$LOCAL_SRC" ] && return 0
+  [ -f "$self" ] || return 0                      # one-liner: always the latest already
+  have curl || return 0
+
+  new="$TMP_DIR/self-update.sh"
+  curl -fsSL --connect-timeout 5 --max-time 20 -o "$new" "$RAW_BASE/$SCRIPT_NAME.sh" 2>>"$LOG_FILE" || { log_plain INFO "update check skipped: GitHub not reachable"; return 0; }
+  remote_ver=$(grep -m1 '^VERSION="' "$new" 2>/dev/null | cut -d'"' -f2)
+  [ -n "$remote_ver" ] || { log_plain WARN "update check: no VERSION found online"; return 0; }
+  ver_newer "$remote_ver" "$VERSION" || { log_plain INFO "update check: $VERSION is current (online: $remote_ver)"; return 0; }
+
+  info "A newer version is available: $remote_ver (this is $VERSION)."
+  if [ "$DRY_RUN" -eq 1 ]; then dry "Would update $self and restart"; return 0; fi
+  confirm "Update $self and restart?" || { info "Continuing with $VERSION."; return 0; }
+
+  bash -n "$new" 2>>"$LOG_FILE" || { warn "The downloaded version has a syntax error, not updating."; return 0; }
+  [ -w "$self" ] && [ -w "$(dirname "$self")" ] || { warn "No write permission on $self, update it manually."; return 0; }
+  cp -p "$self" "$self.pabert-bak" 2>/dev/null
+  chmod --reference="$self" "$new" 2>/dev/null || chmod 755 "$new"
+  cp -p "$new" "$self.pabert-new" && mv -f "$self.pabert-new" "$self" || { err "Could not replace $self."; rm -f "$self.pabert-new"; return 0; }
+  ok "Updated to $remote_ver (previous version kept as $self.pabert-bak). Restarting..."
+  cleanup
+  PABERT_UPDATED=1 exec bash "$self" "$@"
 }
 
 #------------------------------------------------------------------------------
@@ -1466,6 +1517,8 @@ main() {
   TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pabert.XXXXXX")" || { echo "Cannot create a temp directory." >&2; exit 1; }
   trap cleanup EXIT
   trap 'printf "\n"; warn "Interrupted."; cleanup; exit 130' INT TERM
+
+  self_update "${BASH_SOURCE[0]:-}" "$@"
 
   detect_platform
   init_user
