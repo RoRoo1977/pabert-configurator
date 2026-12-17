@@ -30,6 +30,7 @@
 # v20261217.2 - Self update: when run from a file, checks GitHub for a newer version, replaces itself
 #               and restarts (PABERT_NO_UPDATE=1 to skip).
 # v20261217.3 - chrony without drop-in directory (AlmaLinux 8): managed pool block in chrony.conf.
+# v20261217.4 - Nightly update also on dnf systems (AlmaLinux/Rocky/RHEL); author field now "Pabert".
 #==============================================================================
 
 # Compatible with bash 3.2 (the bash that ships with macOS): no associative
@@ -43,7 +44,7 @@ set -o pipefail
 #------------------------------------------------------------------------------
 SCRIPT_NAME="pabert-configurator"
 DISPLAY_NAME="Pabert configurator"
-VERSION="v20261217.3"
+VERSION="v20261217.4"
 
 # Where the configs and the nightly-update files are pulled from.
 # PABERT_BRANCH / PABERT_RAW_BASE can be set to test a branch or a fork.
@@ -1198,7 +1199,7 @@ action_docker() {
 }
 
 #------------------------------------------------------------------------------
-# 10. Action 3 - Nightly update script and schedule (Linux, apt + systemd)
+# 10. Action 3 - Nightly update script and schedule (Linux, apt or dnf + systemd)
 #------------------------------------------------------------------------------
 # --- Private repo access ---------------------------------------------------------
 # The nightly-update job lives in a private repository, so it is fetched through
@@ -1258,11 +1259,11 @@ action_nightly() {
   N_OK=0 N_SKIP=0 N_WARN=0 N_ERR=0
   step "Nightly update script and schedule"
   if [ "$OS" != "linux" ]; then
-    err "The nightly update job is Linux only (apt + systemd). It is not available on macOS yet."
+    err "The nightly update job is Linux only (apt or dnf, plus systemd). It is not available on macOS yet."
     summary; return 1
   fi
-  if [ "$PKG" != "apt" ]; then
-    err "The nightly update script uses apt/dpkg: only Debian/Ubuntu based systems are supported (found: ${PKG:-none})."
+  if [ "$PKG" != "apt" ] && [ "$PKG" != "dnf" ]; then
+    err "The nightly update script supports apt (Debian/Ubuntu) and dnf (AlmaLinux/Rocky/RHEL/Fedora) only (found: ${PKG:-none})."
     summary; return 1
   fi
   if [ ! -d "$SYSTEMD_RUNTIME" ]; then
@@ -1270,7 +1271,7 @@ action_nightly() {
     summary; return 1
   fi
   info "Installs: dockcheck + regctl + jq, /usr/local/bin/nightly-update.sh, systemd timer (daily 04:00)."
-  info "Containers are updated through dockcheck as user '$TARGET_USER', then apt dist-upgrade, then a reboot only if needed."
+  info "Containers are updated through dockcheck as user '$TARGET_USER', then the OS update ($PKG), then a reboot only if needed."
   info "The job itself is fetched from the private repository $NIGHTLY_REPO, so a GitHub token with read access is needed."
   confirm "Continue?" || { info "Cancelled."; return 0; }
   ensure_sudo
@@ -1289,6 +1290,8 @@ action_nightly() {
   step "Dependencies (curl, jq, regctl, dockcheck)"
   ensure_cmd curl curl curl || { summary; return 1; }
   ensure_cmd jq jq jq || { summary; return 1; }
+  # needs-restarting (reboot check) lives in dnf-utils
+  [ "$PKG" = "dnf" ] && { ensure_cmd needs-restarting dnf-utils dnf-utils || { summary; return 1; }; }
 
   if [ -x "$REGCTL_DST" ] || have regctl; then
     skip "regctl installed"
